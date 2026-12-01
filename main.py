@@ -13,24 +13,63 @@ class C:
     def set(self, x, y, c):
         if 0 <= x < self.S and 0 <= y < self.S:
             i = (y*self.S + x)*3; self.px[i:i+3] = bytes(c)
+    def _span(self, y, xlo, xhi, cb):
+        if 0 <= y < self.S:
+            if xlo < 0: xlo = 0
+            if xhi >= self.S: xhi = self.S - 1
+            if xlo <= xhi:
+                i = (y*self.S + xlo)*3
+                self.px[i:i+(xhi-xlo+1)*3] = cb*(xhi-xlo+1)
     def grad(self, top, bot):
-        for y in range(self.S):
-            t = y/self.S
-            c = tuple(int(top[i] + (bot[i]-top[i])*t) for i in range(3))
-            for x in range(self.S): self.set(x, y, c)
+        S = self.S
+        for y in range(S):
+            t = y/S
+            c = bytes(int(top[i] + (bot[i]-top[i])*t) for i in range(3))
+            i = y*S*3
+            self.px[i:i+S*3] = c*S
     def disc(self, cx, cy, r, c):
-        for y in range(int(cy-r), int(cy+r)+1):
-            for x in range(int(cx-r), int(cx+r)+1):
-                if (x-cx)**2 + (y-cy)**2 <= r*r: self.set(x, y, c)
+        cb = bytes(c); S = self.S; rr = r*r
+        xa = int(cx-r); xb = int(cx+r)
+        for y in range(max(0, int(cy-r)), min(S-1, int(cy+r))+1):
+            d2 = (y-cy)**2
+            if d2 > rr: continue
+            half = math.sqrt(rr - d2)
+            xlo = math.ceil(cx-half); xhi = math.floor(cx+half)
+            while xlo > xa and (xlo-1-cx)**2 + d2 <= rr: xlo -= 1
+            while xhi < xb and (xhi+1-cx)**2 + d2 <= rr: xhi += 1
+            while xlo <= xhi and (xlo-cx)**2 + d2 > rr: xlo += 1
+            while xhi >= xlo and (xhi-cx)**2 + d2 > rr: xhi -= 1
+            self._span(y, max(xlo, xa), min(xhi, xb), cb)
     def ell(self, cx, cy, rx, ry, c):
-        for y in range(int(cy-ry), int(cy+ry)+1):
-            for x in range(int(cx-rx), int(cx+rx)+1):
-                if ((x-cx)/rx)**2 + ((y-cy)/ry)**2 <= 1: self.set(x, y, c)
+        cb = bytes(c); S = self.S
+        xa = int(cx-rx); xb = int(cx+rx)
+        for y in range(max(0, int(cy-ry)), min(S-1, int(cy+ry))+1):
+            ty = ((y-cy)/ry)**2
+            if ty > 1: continue
+            half = rx*math.sqrt(1-ty)
+            xlo = math.ceil(cx-half); xhi = math.floor(cx+half)
+            while xlo > xa and ((xlo-1-cx)/rx)**2 + ty <= 1: xlo -= 1
+            while xhi < xb and ((xhi+1-cx)/rx)**2 + ty <= 1: xhi += 1
+            while xlo <= xhi and ((xlo-cx)/rx)**2 + ty > 1: xlo += 1
+            while xhi >= xlo and ((xhi-cx)/rx)**2 + ty > 1: xhi -= 1
+            self._span(y, max(xlo, xa), min(xhi, xb), cb)
     def rrect(self, x0, y0, x1, y1, r, c):
-        for y in range(int(y0), int(y1)+1):
-            for x in range(int(x0), int(x1)+1):
-                dx = max(x0+r-x, 0, x-(x1-r)); dy = max(y0+r-y, 0, y-(y1-r))
-                if dx*dx + dy*dy <= r*r: self.set(x, y, c)
+        cb = bytes(c); S = self.S; rr = r*r
+        xa = int(x0); xb = int(x1)
+        for y in range(max(0, int(y0)), min(S-1, int(y1))+1):
+            dy = max(y0+r-y, 0, y-(y1-r))
+            rem = rr - dy*dy
+            if rem < 0: continue
+            h = math.sqrt(rem)
+            xlo = math.ceil(x0+r-h); xhi = math.floor(x1-r+h)
+            def ok(x):
+                dx = max(x0+r-x, 0, x-(x1-r))
+                return dx*dx + dy*dy <= rr
+            while xlo > xa and ok(xlo-1): xlo -= 1
+            while xhi < xb and ok(xhi+1): xhi += 1
+            while xlo <= xhi and not ok(xlo): xlo += 1
+            while xhi >= xlo and not ok(xhi): xhi -= 1
+            self._span(y, max(xlo, xa), min(xhi, xb), cb)
     def line(self, x0, y0, x1, y1, w, c):
         n = max(int(math.hypot(x1-x0, y1-y0)*2), 1)
         for i in range(n+1):
@@ -43,20 +82,33 @@ class C:
     def heart(self, cx, cy, s, c):
         self.disc(cx-s*0.42, cy-s*0.25, s*0.46, c)
         self.disc(cx+s*0.42, cy-s*0.25, s*0.46, c)
+        cb = bytes(c)
         for y in range(int(cy-s*0.25), int(cy+s*0.95)+1):
             t=(y-(cy-s*0.25))/(s*1.2)
             hw=s*0.85*(1-t)
-            for x in range(int(cx-hw), int(cx+hw)+1): self.set(x, y, c)
+            self._span(y, int(cx-hw), int(cx+hw), cb)
     def down(self, f):
-        S = self.S; W = S//f; out = bytearray(W*W*3)
+        S = self.S; W = S//f; out = bytearray(W*W*3); px = self.px
+        if f == 2:
+            rowlen = S*3
+            for y in range(W):
+                r0 = px[(2*y)*rowlen:(2*y+1)*rowlen]
+                r1 = px[(2*y+1)*rowlen:(2*y+2)*rowlen]
+                j = y*W*3
+                out[j:j+W*3:3] = bytes((a+b+c+d)//4 for a, b, c, d in zip(r0[0::6], r0[3::6], r1[0::6], r1[3::6]))
+                out[j+1:j+W*3:3] = bytes((a+b+c+d)//4 for a, b, c, d in zip(r0[1::6], r0[4::6], r1[1::6], r1[4::6]))
+                out[j+2:j+W*3:3] = bytes((a+b+c+d)//4 for a, b, c, d in zip(r0[2::6], r0[5::6], r1[2::6], r1[5::6]))
+            return W, out
+        ff = f*f
         for y in range(W):
             for x in range(W):
                 r = g = b = 0
+                base = (y*f*S + x*f)*3
                 for dy in range(f):
+                    i = base + dy*S*3
                     for dx in range(f):
-                        i = ((y*f+dy)*S + x*f+dx)*3
-                        r += self.px[i]; g += self.px[i+1]; b += self.px[i+2]
-                j = (y*W+x)*3; out[j] = r//(f*f); out[j+1] = g//(f*f); out[j+2] = b//(f*f)
+                        r += px[i]; g += px[i+1]; b += px[i+2]; i += 3
+                j = (y*W+x)*3; out[j] = r//ff; out[j+1] = g//ff; out[j+2] = b//ff
         return W, out
 
 S = 2048
